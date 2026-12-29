@@ -1,5 +1,10 @@
 # pgwhy
 
+[<img alt="github" src="https://img.shields.io/badge/github-Nebu0528/pgwhy-8da0cb?style=for-the-badge&labelColor=555555&logo=github" height="20">](https://github.com/Nebu0528/pgwhy)
+[<img alt="crates.io" src="https://img.shields.io/crates/v/pgwhy.svg?style=for-the-badge&color=fc8d62&logo=rust" height="20">](https://crates.io/crates/pgwhy)
+[<img alt="postgres 14 to 19" src="https://img.shields.io/badge/postgres-14_to_19-66c2a5?style=for-the-badge&labelColor=555555&logo=postgresql&logoColor=white" height="20">](https://github.com/Nebu0528/pgwhy/blob/main/.github/workflows/ci.yml)
+[<img alt="build status" src="https://img.shields.io/github/actions/workflow/status/Nebu0528/pgwhy/ci.yml?branch=main&style=for-the-badge" height="20">](https://github.com/Nebu0528/pgwhy/actions?query=branch%3Amain)
+
 Explains why a Postgres query is slow, and whether a rewrite is really faster.
 
 `pgwhy` runs `EXPLAIN ANALYZE` for you and reads the result, so you don't have to.
