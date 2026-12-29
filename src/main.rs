@@ -64,7 +64,7 @@ fn main() {
         } => diff(&old, &new, runs, &opts),
     };
     if let Err(e) = result {
-        eprintln!("error: {e:#}");
+        eprintln!("error: {}", printable(&format!("{e:#}")));
         std::process::exit(1);
     }
 }
@@ -93,7 +93,12 @@ fn why(query: &str, opts: &Opts) -> Result<()> {
     }
     steps.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (time, label) in steps.into_iter().take(5) {
-        println!("  {:>3.0}%  {:>10}  {label}", p.pct(time), ms(time));
+        println!(
+            "  {:>3.0}%  {:>10}  {}",
+            p.pct(time),
+            ms(time),
+            printable(label)
+        );
     }
 
     let findings = p.findings();
@@ -102,7 +107,7 @@ fn why(query: &str, opts: &Opts) -> Result<()> {
         println!("  Nothing stands out.");
     }
     for f in findings {
-        println!("  {f}");
+        println!("  {}", printable(&f));
     }
     Ok(())
 }
@@ -164,7 +169,7 @@ fn diff(old: &str, new: &str, runs: u32, opts: &Opts) -> Result<()> {
     }
     for (sign, nodes) in [("-", removed), ("+", added)] {
         for n in nodes {
-            println!("  {sign} {:>10}  {}", ms(n.self_ms), n.label);
+            println!("  {sign} {:>10}  {}", ms(n.self_ms), printable(&n.label));
         }
     }
     Ok(())
@@ -190,6 +195,11 @@ fn buffers(p: &Plan) -> String {
         count(p.buffers_hit()),
         count(p.buffers_read())
     )
+}
+
+/// Names and messages come from the database, and could carry terminal control codes.
+fn printable(s: &str) -> String {
+    s.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "?")
 }
 
 fn read_sql(arg: &str) -> Result<String> {
@@ -276,6 +286,11 @@ mod tests {
         assert!(verdict(2.0, 10.0, (1.0, 3.0), (9.0, 11.0), 5).contains("5.0x slower"));
         assert!(verdict(10.0, 9.0, (8.0, 12.0), (7.0, 11.0), 5).contains("No clear"));
         assert!(verdict(10.0, 2.0, (10.0, 10.0), (2.0, 2.0), 1).contains("Too few"));
+    }
+
+    #[test]
+    fn strips_terminal_codes() {
+        assert_eq!(printable("a\x1b[31mb\x07\u{9b}\n\tc"), "a?[31mb??\n\tc");
     }
 
     #[test]
