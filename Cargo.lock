@@ -583,6 +583,7 @@ dependencies = [
  "native-tls",
  "postgres",
  "postgres-native-tls",
+ "serde",
  "serde_json",
 ]
 

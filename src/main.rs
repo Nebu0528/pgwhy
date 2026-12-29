@@ -3,7 +3,9 @@ mod plan;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use plan::{Plan, count, ms};
-use postgres::{Client, error::SqlState};
+use postgres::{Client, error::SqlState, types::Json};
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
 use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
@@ -263,9 +265,12 @@ fn run(client: &mut Client, sql: &str, opts: &Opts) -> Result<Plan> {
         bail!("the query has placeholders like $1; replace them with real values");
     }
     let row = tx.query_one(&explain, &[]).map_err(describe)?;
-    let json = row.try_get(0).map_err(describe)?;
+    let Json(raw) = row.try_get::<_, Json<Box<RawValue>>>(0).map_err(describe)?;
     tx.rollback().map_err(describe)?;
-    Plan::parse(&json)
+    // By default serde_json gives up on plans about 60 steps deep.
+    let mut json = serde_json::Deserializer::from_str(raw.get());
+    json.disable_recursion_limit();
+    Plan::parse(&Value::deserialize(&mut json)?)
 }
 
 fn describe(e: postgres::Error) -> anyhow::Error {

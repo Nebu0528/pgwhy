@@ -101,6 +101,14 @@ fn live() {
     drop(child.stdout.take());
     assert!(child.wait().unwrap().success());
 
+    let joins: String = (0..200)
+        .map(|i| format!(" left join lateral (select t.x + 1 as y{i} offset 0) s{i} on true"))
+        .collect();
+    ok(
+        &["why", &format!("select * from (select 1 as x) t{joins}")],
+        &["1 rows in"],
+    );
+
     let left: i64 = client
         .query_one("SELECT count(*) FROM pgwhy_test.orders", &[])
         .unwrap()
