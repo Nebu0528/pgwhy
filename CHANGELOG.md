@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Percentages no longer add up to more than 100% when a step runs millions of times.
+- Better hints for `LIKE '%...%'` searches, repeated subqueries and big joins.
+
 ## 0.1.2 (2026-12-29)
 
 - `why` now shows the estimated plan and a probable cause when a query times out.

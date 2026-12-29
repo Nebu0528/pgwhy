@@ -126,6 +126,17 @@ impl Plan {
         steps
     }
 
+    /// The step that reads a table, at or below `i`, rather than a Materialize or Memoize on top.
+    fn table_under(&self, i: usize) -> &Node {
+        self.nodes
+            .iter()
+            .enumerate()
+            .skip(i)
+            .take_while(|(j, m)| *j == i || m.parent >= Some(i))
+            .find(|(_, m)| m.raw["Relation Name"].is_string())
+            .map_or(&self.nodes[i], |(_, m)| m)
+    }
+
     /// Expensive steps that go through a table again for every row of another step.
     pub fn repeats(&self) -> Vec<String> {
         let shares = self.cost_shares();
@@ -136,15 +147,8 @@ impl Plan {
                 continue;
             };
             let parent = &self.nodes[p];
-            // Name the table being read, not a Materialize or Aggregate on top of it.
-            let label = self
-                .nodes
-                .iter()
-                .enumerate()
-                .skip(i)
-                .take_while(|(j, m)| *j == i || m.parent >= Some(i))
-                .find(|(_, m)| m.raw["Relation Name"].is_string())
-                .map_or(&n.label, |(_, m)| &m.label);
+            let table = self.table_under(i);
+            let label = &table.label;
             let rel = n.text("Parent Relationship");
             if rel == "Inner" && parent.kind == "Nested Loop" {
                 let outer = self.children(p).next().map_or(0.0, |o| o.num("Plan Rows"));
@@ -161,8 +165,14 @@ impl Plan {
                     .to_string()
                     .contains(&format!("hashed {})", n.text("Subplan Name")))
             {
+                // With a filter, it looks up something different for each row.
+                let hint = if table.raw["Filter"].is_string() {
+                    "An index on the columns it filters by may help, or rewriting it as a join."
+                } else {
+                    "Rewriting it as a join, or NOT IN as NOT EXISTS, may help."
+                };
                 found.push(format!(
-                    "A subquery goes through {label} again for every row of {}.\n    Rewriting it as a join, or NOT IN as NOT EXISTS, may help.",
+                    "A subquery goes through {label} again for every row of {}.\n    {hint}",
                     parent.label
                 ));
             }
@@ -184,10 +194,13 @@ impl Plan {
                 && dropped / scanned >= 0.95
                 && n.raw["Relation Name"].is_string()
             {
-                let hint = if n.kind == "Seq Scan" {
-                    "An index may help, if it matches the filter as written: an index on x is not used for lower(x) or x LIKE '%...'."
-                } else {
+                let filter = n.text("Filter");
+                let hint = if n.kind != "Seq Scan" {
                     "The index finds too many rows; adding the filtered columns to it may help."
+                } else if filter.contains("~~ '%") || filter.contains("~~* '%") {
+                    "A normal index cannot search for LIKE '%...'; a trigram index (pg_trgm) can."
+                } else {
+                    "An index may help, if it matches the filter as written: an index on x is not used for lower(x)."
                 };
                 // Averages under half a row per loop are reported as 0 before Postgres 18.
                 let kept_text = if kept == 0.0 && n.loops > 1.0 {
@@ -306,10 +319,16 @@ impl Plan {
                     && n.parent
                         .is_some_and(|p| self.nodes[p].kind == "Nested Loop"));
             if repeated && n.loops >= 1000.0 && self.pct(n.total_ms) >= 25.0 {
+                let hint = if rel == "SubPlan" {
+                    "It runs once per outer row; a join that reads the table once may be cheaper."
+                } else {
+                    "It runs once per row of the other side of the join. Filtering or grouping those rows before joining may help."
+                };
                 add(
                     n.total_ms,
                     format!(
-                        "{label} ran {} times, {} in total.\n    It runs once per outer row; a join that reads the table once may be cheaper.",
+                        "{} was checked for {} rows, {} in total.\n    {hint}",
+                        self.table_under(i).label,
                         count(n.loops),
                         ms(n.total_ms)
                     ),
@@ -576,6 +595,17 @@ mod tests {
             .join("\n");
         assert!(f.contains("Sort spilled"), "{f}");
         assert!(f.contains("Hash did not fit in memory"), "{f}");
+    }
+
+    #[test]
+    fn names_the_table_behind_a_memoize() {
+        let f = load(include_str!("../tests/fixtures/memoize.json"))
+            .findings()
+            .join("\n");
+        assert!(
+            f.contains("Index Scan using titles_pkey on titles was checked for 10,158,149 rows"),
+            "{f}"
+        );
     }
 
     #[test]

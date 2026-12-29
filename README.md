@@ -28,7 +28,7 @@ Where the time goes
 Findings
   [77% of time] Parallel Seq Scan on orders read about 499,998 rows and kept 99.
     Filter: (status = 'refunded'::text)
-    An index may help, if it matches the filter as written: an index on x is not used for lower(x) or x LIKE '%...'.
+    An index may help, if it matches the filter as written: an index on x is not used for lower(x).
 ```
 
 It looks for:
