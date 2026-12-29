@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `why` now shows the estimated plan and a probable cause when a query times out.
+
 ## 0.1.1 (2026-12-29)
 
 - Names and errors from the database can no longer send control codes to your terminal.

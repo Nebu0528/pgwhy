@@ -42,6 +42,24 @@ It looks for:
 - index-only scans that still visit the table
 - missing parallel workers and expensive JIT compilation
 
+If the query takes too long to finish, `why` shows Postgres's estimates instead, and what is
+probably slowing it down:
+
+```console
+$ pgwhy why "select count(*) from customers where id not in (select customer_id from orders)"
+The query did not finish, so these are Postgres's estimates, not measurements.
+
+Where the time probably goes
+  100%  Seq Scan on customers
+
+Probable cause
+  A subquery goes through Seq Scan on orders again for every row of Seq Scan on customers.
+    Rewriting it as a join, or NOT IN as NOT EXISTS, may help.
+
+error: canceling statement due to statement timeout
+  Pass --timeout <seconds> to wait longer.
+```
+
 ### Is my rewrite faster?
 
 ```console
