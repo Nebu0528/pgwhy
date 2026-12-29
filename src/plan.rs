@@ -452,6 +452,23 @@ fn label(v: &Value) -> String {
 /// Self time is total time minus children. The exception is CTEs and InitPlans: they are
 /// listed under one node, but the clock runs in whichever node first asks for their result.
 fn set_self_times(nodes: &mut [Node]) {
+    // Postgres rounds the time per loop to 0.001 ms, which adds up over millions of loops.
+    // Steps cannot take longer than the one they are part of, so trim the most repeated one.
+    for p in 0..nodes.len() {
+        let children: Vec<usize> = (p + 1..nodes.len())
+            .filter(|&c| {
+                nodes[c].parent == Some(p) && nodes[c].text("Parent Relationship") != "InitPlan"
+            })
+            .collect();
+        let excess = children.iter().map(|&c| nodes[c].total_ms).sum::<f64>() - nodes[p].total_ms;
+        let most = children
+            .into_iter()
+            .max_by(|&a, &b| nodes[a].loops.total_cmp(&nodes[b].loops));
+        if let Some(c) = most.filter(|_| excess > 0.0) {
+            nodes[c].total_ms = (nodes[c].total_ms - excess).max(0.0);
+            nodes[c].self_ms = nodes[c].total_ms;
+        }
+    }
     for i in 1..nodes.len() {
         let payer = if nodes[i].text("Parent Relationship") == "InitPlan" {
             let name = nodes[i].text("Subplan Name").to_string();
@@ -568,6 +585,7 @@ mod tests {
             include_str!("../tests/fixtures/spill.json"),
             include_str!("../tests/fixtures/cte.json"),
             include_str!("../tests/fixtures/parallel_append.json"),
+            include_str!("../tests/fixtures/memoize.json"),
         ] {
             let p = load(s);
             let sum: f64 = p.nodes.iter().map(|n| n.self_ms).sum();
