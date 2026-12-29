@@ -109,6 +109,33 @@ fn live() {
         &["1 rows in"],
     );
 
+    // Too slow to finish, so it falls back to estimates. The subquery cannot be hashed.
+    fails(
+        &[
+            "why",
+            "--timeout",
+            "1",
+            "select count(*) from pgwhy_test.orders a where total >
+            (select avg(total) from pgwhy_test.orders b where b.user_id + 0 = a.id)",
+        ],
+        "A subquery goes through Seq Scan on orders again for every row of",
+    );
+    // This subquery is hashed, so it runs once and is not to blame.
+    let (_, out) = pgwhy(
+        &db,
+        &[
+            "why",
+            "--timeout",
+            "1",
+            "select pg_sleep(1) from pgwhy_test.orders
+        where user_id in (select id from pgwhy_test.orders where id < 9) or id = 1",
+        ],
+    );
+    assert!(
+        out.contains("Postgres's estimates") && !out.contains("Probable cause"),
+        "{out}"
+    );
+
     let left: i64 = client
         .query_one("SELECT count(*) FROM pgwhy_test.orders", &[])
         .unwrap()

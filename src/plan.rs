@@ -91,6 +91,85 @@ impl Plan {
         self.nodes.iter().filter(move |c| c.parent == Some(i))
     }
 
+    /// Each node's own share of the estimated cost, 0-100. Works without ANALYZE.
+    fn cost_shares(&self) -> Vec<f64> {
+        let cost = |i: usize| self.nodes[i].num("Total Cost");
+        let mut scale = vec![1.0; self.nodes.len()];
+        let mut own = vec![cost(0); self.nodes.len()];
+        for i in 1..self.nodes.len() {
+            let p = self.nodes[i].parent.unwrap_or(0);
+            // A Limit's child is priced as if it ran to the end.
+            let part = if self.nodes[p].kind == "Limit" {
+                (cost(p) / cost(i)).min(1.0)
+            } else {
+                1.0
+            };
+            scale[i] = scale[p] * part;
+            own[i] = cost(i) * scale[i];
+            own[p] -= own[i];
+        }
+        own.iter()
+            .map(|c| (100.0 * c / cost(0)).clamp(0.0, 100.0))
+            .collect()
+    }
+
+    /// The most expensive steps by estimate, biggest first.
+    pub fn costliest(&self) -> Vec<(f64, &str)> {
+        let labels = self.nodes.iter().map(|n| n.label.as_str());
+        let mut steps: Vec<_> = self
+            .cost_shares()
+            .into_iter()
+            .zip(labels)
+            .filter(|s| s.0 >= 1.0)
+            .collect();
+        steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        steps
+    }
+
+    /// Expensive steps that go through a table again for every row of another step.
+    pub fn repeats(&self) -> Vec<String> {
+        let shares = self.cost_shares();
+        let mut found = Vec::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            // The parent's cost includes the repeats; a child is priced for one run.
+            let Some(p) = n.parent.filter(|&p| shares[p] >= 25.0) else {
+                continue;
+            };
+            let parent = &self.nodes[p];
+            // Name the table being read, not a Materialize or Aggregate on top of it.
+            let label = self
+                .nodes
+                .iter()
+                .enumerate()
+                .skip(i)
+                .take_while(|(j, m)| *j == i || m.parent >= Some(i))
+                .find(|(_, m)| m.raw["Relation Name"].is_string())
+                .map_or(&n.label, |(_, m)| &m.label);
+            let rel = n.text("Parent Relationship");
+            if rel == "Inner" && parent.kind == "Nested Loop" {
+                let outer = self.children(p).next().map_or(0.0, |o| o.num("Plan Rows"));
+                if outer >= 1000.0 {
+                    found.push(format!(
+                        "The join goes through {label} at least {} times, once per row of its other side.\n    Joining on equal columns, or an index on the inner table, may help.",
+                        count(outer)
+                    ));
+                }
+            // A hashed subquery runs only once.
+            } else if rel == "SubPlan"
+                && !parent
+                    .raw
+                    .to_string()
+                    .contains(&format!("hashed {})", n.text("Subplan Name")))
+            {
+                found.push(format!(
+                    "A subquery goes through {label} again for every row of {}.\n    Rewriting it as a join, or NOT IN as NOT EXISTS, may help.",
+                    parent.label
+                ));
+            }
+        }
+        found
+    }
+
     /// Things worth looking at, biggest share of the runtime first.
     pub fn findings(&self) -> Vec<String> {
         let mut found: Vec<(f64, String)> = Vec::new();

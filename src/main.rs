@@ -86,7 +86,17 @@ fn main() {
 
 fn why(query: &str, opts: &Opts) -> Result<()> {
     let sql = read_sql(query)?;
-    let p = run(&mut connect(opts)?, &sql, opts)?;
+    let mut client = connect(opts)?;
+    let p = match run(&mut client, &sql, opts, true) {
+        Err(e) if e.is::<TimedOut>() => {
+            // The timeout is still the result; the estimates are only a hint at the cause.
+            if let Ok(p) = run(&mut client, &sql, opts, false) {
+                print_estimates(&p);
+            }
+            return Err(e);
+        }
+        p => p?,
+    };
     let triggers = p.trigger_ms();
 
     println!(
@@ -127,6 +137,22 @@ fn why(query: &str, opts: &Opts) -> Result<()> {
     Ok(())
 }
 
+fn print_estimates(p: &Plan) {
+    println!("The query did not finish, so these are Postgres's estimates, not measurements.");
+    println!("\nWhere the time probably goes");
+    for (pct, label) in p.costliest().into_iter().take(5) {
+        println!("  {pct:>3.0}%  {}", printable(label));
+    }
+    let repeats = p.repeats();
+    if !repeats.is_empty() {
+        println!("\nProbable cause");
+    }
+    for r in repeats {
+        println!("  {}", printable(&r));
+    }
+    println!();
+}
+
 fn diff(old: &str, new: &str, runs: u32, opts: &Opts) -> Result<()> {
     if old == "-" && new == "-" {
         bail!("only one query can come from stdin");
@@ -136,8 +162,8 @@ fn diff(old: &str, new: &str, runs: u32, opts: &Opts) -> Result<()> {
     let (mut a, mut b) = (Vec::new(), Vec::new());
     // Alternate, so load on the server affects both queries alike.
     for i in 0..=runs {
-        let pa = run(&mut client, &old, opts).context("old query")?;
-        let pb = run(&mut client, &new, opts).context("new query")?;
+        let pa = run(&mut client, &old, opts, true).context("old query")?;
+        let pb = run(&mut client, &new, opts, true).context("new query")?;
         if i > 0 {
             a.push(pa);
             b.push(pb);
@@ -243,7 +269,8 @@ fn connect(opts: &Opts) -> Result<Client> {
         .context("could not connect")
 }
 
-fn run(client: &mut Client, sql: &str, opts: &Opts) -> Result<Plan> {
+/// Without `analyze` the query is only planned, not executed.
+fn run(client: &mut Client, sql: &str, opts: &Opts, analyze: bool) -> Result<Plan> {
     // Postgres itself enforces read-only, so there is no need to guess what a query does.
     // The transaction rolls back when dropped.
     let mut tx = client
@@ -259,7 +286,9 @@ fn run(client: &mut Client, sql: &str, opts: &Opts) -> Result<Plan> {
     // Postgres refuses to prepare more than one statement at a time. That is what stops
     // "SELECT 1; COMMIT; DROP ..." from escaping the transaction.
     let explain = tx
-        .prepare(&format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"))
+        .prepare(&format!(
+            "EXPLAIN (ANALYZE {analyze}, BUFFERS {analyze}, FORMAT JSON) {sql}"
+        ))
         .map_err(describe)?;
     if !explain.params().is_empty() {
         bail!("the query has placeholders like $1; replace them with real values");
@@ -271,6 +300,17 @@ fn run(client: &mut Client, sql: &str, opts: &Opts) -> Result<Plan> {
     let mut json = serde_json::Deserializer::from_str(raw.get());
     json.disable_recursion_limit();
     Plan::parse(&Value::deserialize(&mut json)?)
+}
+
+#[derive(Debug)]
+struct TimedOut(String);
+
+impl std::error::Error for TimedOut {}
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}\n  Pass --timeout <seconds> to wait longer.", self.0)
+    }
 }
 
 fn describe(e: postgres::Error) -> anyhow::Error {
@@ -289,7 +329,7 @@ fn describe(e: postgres::Error) -> anyhow::Error {
         SqlState::READ_ONLY_SQL_TRANSACTION => {
             "\n  Pass --allow-writes to run it and roll it back."
         }
-        SqlState::QUERY_CANCELED => "\n  Pass --timeout <seconds> to wait longer.",
+        SqlState::QUERY_CANCELED => return TimedOut(db.message().into()).into(),
         _ => "",
     };
     anyhow!("{}{hint}", db.message())
