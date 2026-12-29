@@ -1,0 +1,5 @@
+# Keeps the builder's home folder and username out of release binaries.
+# This lives here, not in Cargo.toml, because Cargo older than 1.101 does not support it
+# and would be unable to install the published crate.
+[profile.release]
+trim-paths = "object"

@@ -1,0 +1,24 @@
+[package]
+name = "pgwhy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Explains why a Postgres query is slow, and whether a rewrite is really faster"
+repository = "https://github.com/Nebu0528/pgwhy"
+license = "MIT OR Apache-2.0"
+keywords = ["postgres", "sql", "explain", "performance", "cli"]
+categories = ["command-line-utilities", "database", "development-tools::profiling"]
+exclude = ["/.cargo/", "/.github/"]
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+native-tls = "0.2.18"
+postgres = { version = "0.19.15", features = ["with-serde_json-1"] }
+postgres-native-tls = "0.5.3"
+serde_json = "1.0.157"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

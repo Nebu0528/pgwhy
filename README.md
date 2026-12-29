@@ -1,0 +1,116 @@
+# pgwhy
+
+Explains why a Postgres query is slow, and whether a rewrite is really faster.
+
+`pgwhy` runs `EXPLAIN ANALYZE` for you and reads the result, so you don't have to.
+
+## Usage
+
+Tell it which database to use:
+
+```sh
+export DATABASE_URL=postgres://user@localhost/mydb
+```
+
+A query can be a `.sql` file, a quoted string, or `-` for stdin.
+
+### Why is this query slow?
+
+```console
+$ pgwhy why "select * from orders where status='refunded'"
+100 rows in 12.68 ms (planning 0.26 ms)
+4,129 blocks from Postgres's cache, 0 from outside it (8 kB each)
+
+Where the time goes
+   77%     9.77 ms  Parallel Seq Scan on orders
+   23%     2.89 ms  Gather
+
+Findings
+  [77% of time] Parallel Seq Scan on orders read about 499,998 rows and kept 99.
+    Filter: (status = 'refunded'::text)
+    An index on the filtered columns may help.
+```
+
+It looks for:
+
+- scans and joins that read many rows and throw most of them away
+- row estimates that are far off
+- sorts and hashes that spill to disk
+- steps repeated thousands of times
+- slow triggers, including foreign keys without an index
+- index-only scans that still visit the table
+- missing parallel workers and expensive JIT compilation
+
+### Is my rewrite faster?
+
+```console
+$ pgwhy diff "select * from orders where user_id+0=42" "select * from orders where user_id=42"
+The new query is 405.2x faster.
+
+                                 old                 new
+median time                  8.11 ms             0.02 ms
+fastest                      8.01 ms             0.02 ms
+slowest                      8.31 ms             0.02 ms
+8 kB blocks                    4,129                  34
+temp blocks                        0                   0
+rows                              31                  31
+
+Plan changes
+  -    2.26 ms  Gather
+  -    5.84 ms  Parallel Seq Scan on orders
+  +    0.01 ms  Bitmap Heap Scan on orders
+  +    0.00 ms  Bitmap Index Scan using orders_user
+```
+
+`diff` warms up each query once, then alternates 5 timed runs of each (change this with
+`--runs`). It only names a winner when the timings don't overlap. It warns when the row counts
+differ, but matching counts do not prove that the results are the same.
+
+## Safety
+
+**Your query really runs.** That is how `EXPLAIN ANALYZE` measures it.
+
+- It runs in a read-only transaction that is rolled back, so Postgres refuses any write.
+- `--allow-writes` lets `INSERT`, `UPDATE` and `DELETE` run before being rolled back. Sequences
+  still advance, triggers fire, and rows stay locked until the run ends.
+- Read-only does not block everything. A query can still call functions that act outside the
+  transaction, such as `pg_terminate_backend`, if your database user is allowed to.
+- Each run is stopped after 30 seconds. Change this with `--timeout`.
+
+Also worth knowing:
+
+- Put passwords in `DATABASE_URL`, not `--db`. Command-line arguments end up in shell history and
+  can be visible to other users on the machine.
+- For a remote database, add `?sslmode=require` to the connection string. Without it, the
+  connection is unencrypted if the server does not offer TLS.
+- Output can include values from your query. Check it before you share it.
+
+## Installation
+
+Until the first release, build from source with Rust 1.88 or newer:
+
+```sh
+git clone https://github.com/Nebu0528/pgwhy
+cd pgwhy
+cargo install --path . --locked
+```
+
+On Linux you also need the OpenSSL headers and `pkg-config` (`libssl-dev` and `pkg-config` on
+Debian and Ubuntu).
+
+## Development
+
+```sh
+cargo test
+```
+
+The tests in `tests/live.rs` need a Postgres server. They create and drop a schema called
+`pgwhy_test`, so point them at a scratch database:
+
+```sh
+PGWHY_TEST_DB=postgres://postgres@localhost/scratch cargo test -- --ignored
+```
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
