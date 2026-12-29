@@ -220,7 +220,8 @@ fn read_sql(arg: &str) -> Result<String> {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s)?;
         s
-    } else if Path::new(arg).is_file() {
+    } else if Path::new(arg).exists() {
+        // Not is_file, which is false for `<(command)`.
         std::fs::read_to_string(arg).with_context(|| format!("reading {arg}"))?
     } else if arg.contains(char::is_whitespace) && !arg.ends_with(".sql") {
         arg.to_string()
