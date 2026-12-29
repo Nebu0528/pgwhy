@@ -88,12 +88,10 @@ Also worth knowing:
 
 ## Installation
 
-Until the first release, build from source with Rust 1.88 or newer:
+With Rust 1.88 or newer:
 
 ```sh
-git clone https://github.com/Nebu0528/pgwhy
-cd pgwhy
-cargo install --path . --locked
+cargo install pgwhy --locked
 ```
 
 On Linux you also need the OpenSSL headers and `pkg-config` (`libssl-dev` and `pkg-config` on
