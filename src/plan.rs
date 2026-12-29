@@ -47,7 +47,7 @@ impl Plan {
         let raw = json.get(0).context("empty EXPLAIN output")?.clone();
         let root = raw.get("Plan").context("EXPLAIN output has no plan")?;
         let mut nodes = Vec::new();
-        walk(root, None, 1.0, false, &mut nodes);
+        walk(root, None, 1.0, 1.0, false, &mut nodes);
         set_self_times(&mut nodes);
         Ok(Plan {
             nodes,
@@ -87,6 +87,10 @@ impl Plan {
         }
     }
 
+    fn children(&self, i: usize) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().filter(move |c| c.parent == Some(i))
+    }
+
     /// Things worth looking at, biggest share of the runtime first.
     pub fn findings(&self) -> Vec<String> {
         let mut found: Vec<(f64, String)> = Vec::new();
@@ -102,16 +106,22 @@ impl Plan {
                 && n.raw["Relation Name"].is_string()
             {
                 let hint = if n.kind == "Seq Scan" {
-                    "An index on the filtered columns may help."
+                    "An index may help, if it matches the filter as written: an index on x is not used for lower(x) or x LIKE '%...'."
                 } else {
                     "The index finds too many rows; adding the filtered columns to it may help."
+                };
+                // Averages under half a row per loop are reported as 0 before Postgres 18.
+                let kept_text = if kept == 0.0 && n.loops > 1.0 {
+                    format!("at most {}", count((n.loops / 2.0).floor()))
+                } else {
+                    count(kept)
                 };
                 add(
                     n.self_ms,
                     format!(
                         "{label} read about {} rows and kept {}.\n    Filter: {}\n    {hint}",
                         count(scanned),
-                        count(kept),
+                        kept_text,
                         n.text("Filter")
                     ),
                 );
@@ -129,16 +139,44 @@ impl Plan {
                 );
             }
 
+            if n.kind == "Limit" {
+                let read: f64 = self
+                    .children(i)
+                    .map(|c| c.num("Actual Rows") * c.loops)
+                    .sum();
+                if read >= 10_000.0 && read >= kept * 10.0 {
+                    add(
+                        n.total_ms,
+                        format!(
+                            "OFFSET read {} rows to return {}.\n    Later pages get slower. Filtering on the last value seen (WHERE x > last ORDER BY x) avoids the skipping.",
+                            count(read),
+                            count(kept)
+                        ),
+                    );
+                }
+            }
+
             // Only report where a bad estimate starts, not every node it spreads to.
-            let child_is_off = self
-                .nodes
-                .iter()
-                .any(|c| c.parent == Some(i) && misestimate(c).is_some());
-            if let Some(factor) = misestimate(n).filter(|_| !child_is_off) {
-                let hint = match n.text("Relation Name") {
-                    "" => "The planner may be missing a relationship between columns; see CREATE STATISTICS.".into(),
-                    rel => format!("Try ANALYZE {rel}; if that changes nothing, see CREATE STATISTICS."),
-                };
+            let child_is_off = self.children(i).any(|c| misestimate(c).is_some());
+            let is_join = |n: &Node| n.kind == "Nested Loop" || n.kind.ends_with("Join");
+            let hint = if let Some(rel) = n.raw["Relation Name"].as_str() {
+                Some(format!(
+                    "Try ANALYZE {rel}; if that changes nothing, see CREATE STATISTICS."
+                ))
+            } else if is_join(n) {
+                Some(
+                    "The joined columns may be skewed or related in a way the planner cannot see."
+                        .into(),
+                )
+            } else if std::iter::successors(n.parent, |&p| self.nodes[p].parent)
+                .any(|p| is_join(&self.nodes[p]))
+            {
+                Some("Postgres keeps no statistics on this step. If the joins above it are slow, try putting its rows in a temporary table and running ANALYZE on that.".into())
+            } else {
+                // Nothing to act on: no statistics to fix, and no join choice that depends on it.
+                None
+            };
+            if let (Some(factor), Some(hint), false) = (misestimate(n), hint, child_is_off) {
                 add(
                     n.total_ms,
                     format!(
@@ -250,16 +288,26 @@ impl Plan {
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         found
             .into_iter()
+            .filter(|(ms, _)| self.pct(*ms) >= 5.0)
             .map(|(ms, msg)| format!("[{:.0}% of time] {msg}", self.pct(ms)))
             .collect()
     }
 }
 
-fn walk(v: &Value, parent: Option<usize>, procs: f64, may_stop_early: bool, out: &mut Vec<Node>) {
+fn walk(
+    v: &Value,
+    parent: Option<usize>,
+    procs: f64,
+    min_procs: f64,
+    may_stop_early: bool,
+    out: &mut Vec<Node>,
+) {
     let loops = num(v, "Actual Loops");
     // Times are averages per loop, and loops are summed over parallel processes.
     // Dividing by the processes that took part turns the sum back into wall time.
-    let total_ms = num(v, "Actual Total Time") * loops / procs.min(loops).max(1.0);
+    // `min_procs` is for Parallel Append, whose children share the processes out: a child
+    // that ran in 2 of 3 took up only part of the time all 3 were busy.
+    let total_ms = num(v, "Actual Total Time") * loops / procs.min(loops).max(min_procs);
     let kind = text(v, "Node Type").to_string();
     let mut raw = v.clone();
     let children = raw.as_object_mut().and_then(|o| o.remove("Plans"));
@@ -280,6 +328,11 @@ fn walk(v: &Value, parent: Option<usize>, procs: f64, may_stop_early: bool, out:
     } else {
         procs
     };
+    let min_procs = if kind == "Append" && v["Parallel Aware"] == true {
+        procs
+    } else {
+        min_procs
+    };
     let reads_all = matches!(kind.as_str(), "Sort" | "Hash")
         || (kind == "Aggregate" && text(v, "Strategy") != "Sorted");
     let stops = matches!(kind.as_str(), "Limit" | "Merge Join")
@@ -287,7 +340,7 @@ fn walk(v: &Value, parent: Option<usize>, procs: f64, may_stop_early: bool, out:
         || (may_stop_early && !reads_all);
     for c in children.iter().filter_map(Value::as_array).flatten() {
         let sub = matches!(text(c, "Parent Relationship"), "SubPlan" | "InitPlan");
-        walk(c, Some(me), procs, stops || sub, out);
+        walk(c, Some(me), procs, min_procs, stops || sub, out);
     }
 }
 
@@ -435,6 +488,7 @@ mod tests {
             include_str!("../tests/fixtures/seq_scan.json"),
             include_str!("../tests/fixtures/spill.json"),
             include_str!("../tests/fixtures/cte.json"),
+            include_str!("../tests/fixtures/parallel_append.json"),
         ] {
             let p = load(s);
             let sum: f64 = p.nodes.iter().map(|n| n.self_ms).sum();
@@ -446,16 +500,28 @@ mod tests {
         }
     }
 
+    /// A plan of `kind` over a scan that returns `rows`, each taking all of the time.
+    fn over_scan(kind: &str, plan_rows: u32, rows: u32) -> Vec<String> {
+        let common = r#""Actual Loops":1,"Actual Total Time":10"#;
+        load(&format!(
+            r#"[{{"Execution Time":10,"Plan":{{"Node Type":"{kind}","Plan Rows":10,"Actual Rows":10,{common},"Plans":[
+                {{"Node Type":"Seq Scan","Relation Name":"t","Plan Rows":{plan_rows},"Actual Rows":{rows},{common}}}]}}}}]"#
+        ))
+        .findings()
+    }
+
     #[test]
     fn stopping_early_is_not_a_bad_estimate() {
-        let scan = r#"{"Node Type":"Seq Scan","Relation Name":"t","Plan Rows":100000,"Actual Rows":10,"Actual Loops":1}"#;
-        let under = |kind: &str| {
-            load(&format!(
-            r#"[{{"Plan":{{"Node Type":"{kind}","Plan Rows":10,"Actual Rows":10,"Actual Loops":1,"Plans":[{scan}]}}}}]"#
-        )).findings()
-        };
-        assert!(under("Limit").is_empty());
-        assert!(under("Sort")[0].contains("10000x off"));
+        assert!(over_scan("Limit", 100_000, 10).is_empty());
+        assert!(over_scan("Sort", 100_000, 10)[0].contains("10000x off"));
+    }
+
+    #[test]
+    fn deep_offset() {
+        assert!(
+            over_scan("Limit", 50_000, 50_000)[0].contains("OFFSET read 50,000 rows to return 10")
+        );
+        assert!(over_scan("Limit", 10, 10).is_empty());
     }
 
     #[test]

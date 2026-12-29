@@ -28,12 +28,13 @@ Where the time goes
 Findings
   [77% of time] Parallel Seq Scan on orders read about 499,998 rows and kept 99.
     Filter: (status = 'refunded'::text)
-    An index on the filtered columns may help.
+    An index may help, if it matches the filter as written: an index on x is not used for lower(x) or x LIKE '%...'.
 ```
 
 It looks for:
 
 - scans and joins that read many rows and throw most of them away
+- large `OFFSET`s that read rows only to skip them
 - row estimates that are far off
 - sorts and hashes that spill to disk
 - steps repeated thousands of times
