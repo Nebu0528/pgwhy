@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 (2026-12-29)
 
 - Percentages no longer add up to more than 100% when a step runs millions of times.
 - Better hints for `LIKE '%...%'` searches, repeated subqueries and big joins.
