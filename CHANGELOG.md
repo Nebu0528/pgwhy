@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (2026-12-29)
 
 - `why` now shows the estimated plan and a probable cause when a query times out.
 
