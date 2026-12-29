@@ -4,7 +4,20 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use plan::{Plan, count, ms};
 use postgres::{Client, error::SqlState};
-use std::{io::Read, path::Path};
+use std::{
+    io::{ErrorKind, Read, Write},
+    path::Path,
+};
+
+/// Like the standard println, but stops quietly when the reader goes away, as in `pgwhy ... | head`.
+macro_rules! println {
+    ($($arg:tt)*) => {
+        match writeln!(std::io::stdout(), $($arg)*) {
+            Err(e) if e.kind() == ErrorKind::BrokenPipe => std::process::exit(0),
+            result => result.expect("failed printing to stdout"),
+        }
+    };
+}
 
 /// Explains why a Postgres query is slow, and whether a rewrite is really faster.
 ///

@@ -1,7 +1,7 @@
 //! Runs the real binary against a real server. See "Development" in the README.
 
 use postgres::{Client, NoTls};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn pgwhy(db: &str, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_pgwhy"))
@@ -90,6 +90,16 @@ fn live() {
         &["why", "--timeout", "1", "select pg_sleep(5)"],
         "--timeout",
     );
+
+    // The reader is gone before there is anything to print, as with `| head`.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pgwhy"))
+        .args(["why", "select pg_sleep(0.2)"])
+        .env("DATABASE_URL", &db)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert!(child.wait().unwrap().success());
 
     let left: i64 = client
         .query_one("SELECT count(*) FROM pgwhy_test.orders", &[])
