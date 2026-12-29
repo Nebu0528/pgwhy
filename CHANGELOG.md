@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (2026-12-29)
+
+- Names and errors from the database can no longer send control codes to your terminal.
+- Fixed a crash when the output is piped into something that closes early, like `head`.
+- Queries can come from another command, as in `pgwhy why <(cat slow.sql)`.
+- Fixed very deeply nested queries failing with a JSON error.
+
 ## 0.1.0 (2026-12-29)
 
 First version.
