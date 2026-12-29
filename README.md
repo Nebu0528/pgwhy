@@ -9,6 +9,8 @@ Explains why a Postgres query is slow, and whether a rewrite is really faster.
 
 `pgwhy` runs `EXPLAIN ANALYZE` for you and reads the result, so you don't have to.
 
+<img alt="Terminal demo: pgwhy why finds that a slow query reads 40 million rows, then pgwhy diff shows that a rewrite is 9.7x faster" src="https://raw.githubusercontent.com/Nebu0528/pgwhy/main/assets/demo.gif" width="800">
+
 ## Usage
 
 Tell it which database to use:
