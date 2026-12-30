@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Running without a database now says to set `DATABASE_URL`.
+
 ## 0.1.3 (2026-12-29)
 
 - Percentages no longer add up to more than 100% when a step runs millions of times.

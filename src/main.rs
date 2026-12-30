@@ -58,7 +58,7 @@ enum Command {
 struct Opts {
     /// Connection string, e.g. postgres://user@localhost/mydb
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    db: String,
+    db: Option<String>,
     /// Give up on a run after this many seconds
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=86400))]
     timeout: u32,
@@ -263,8 +263,11 @@ fn read_sql(arg: &str) -> Result<String> {
 }
 
 fn connect(opts: &Opts) -> Result<Client> {
+    let db = opts.db.as_deref().context(
+        "no database given\n  Set DATABASE_URL or pass --db, e.g. postgres://user@localhost/mydb",
+    )?;
     let tls = postgres_native_tls::MakeTlsConnector::new(native_tls::TlsConnector::new()?);
-    Client::connect(&opts.db, tls)
+    Client::connect(db, tls)
         .map_err(describe)
         .context("could not connect")
 }
