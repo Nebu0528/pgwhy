@@ -57,6 +57,12 @@ impl Plan {
         })
     }
 
+    pub fn uses_index(&self, names: &[String]) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| names.iter().any(|i| n.raw["Index Name"] == i.as_str()))
+    }
+
     pub fn rows(&self) -> f64 {
         self.nodes[0].num("Actual Rows")
     }

@@ -3,12 +3,13 @@ mod plan;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use plan::{Plan, count, ms};
-use postgres::{Client, error::SqlState, types::Json};
+use postgres::{Client, Transaction, error::SqlState, types::Json};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
+    time::Instant,
 };
 
 /// Like the standard println, but stops quietly when the reader goes away, as in `pgwhy ... | head`.
@@ -52,6 +53,20 @@ enum Command {
         #[command(flatten)]
         opts: Opts,
     },
+    /// Test whether an index would speed up a query, without keeping it
+    ///
+    /// The index is really built, then rolled back. Until then, writes to the table have to wait.
+    Index {
+        /// A .sql file, a quoted query, or - for stdin
+        query: String,
+        /// What to index, as in CREATE INDEX ON ..., e.g. "orders (customer_id)"
+        index: String,
+        /// Timed runs with and without the index, after one warm-up run each
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
+        runs: u32,
+        #[command(flatten)]
+        opts: Opts,
+    },
 }
 
 #[derive(Args)]
@@ -77,6 +92,12 @@ fn main() {
             runs,
             opts,
         } => diff(&old, &new, runs, &opts),
+        Command::Index {
+            query,
+            index,
+            runs,
+            opts,
+        } => try_index(&query, &index, runs, &opts),
     };
     if let Err(e) = result {
         eprintln!("error: {}", printable(&format!("{e:#}")));
@@ -169,15 +190,137 @@ fn diff(old: &str, new: &str, runs: u32, opts: &Opts) -> Result<()> {
             b.push(pb);
         }
     }
+    let (rows_a, rows_b) = (a[0].rows(), b[0].rows());
+    compare(a, b, "The new query is", ["old", "new"]);
+    if rows_a != rows_b {
+        println!("\nWARNING: the row counts differ, so these queries are not equivalent.");
+    }
+    Ok(())
+}
+
+fn try_index(query: &str, index: &str, runs: u32, opts: &Opts) -> Result<()> {
+    let sql = read_sql(query)?;
+    let index = index.trim().trim_end_matches(';');
+    let mut client = connect(opts)?;
+
+    // The index goes first, so a typo in it shows up before any slow runs.
+    let mut tx = begin(&mut client, opts, false)?;
+    // A waiting CREATE INDEX makes later writes queue up behind it, so don't wait for long.
+    tx.batch_execute("SET LOCAL lock_timeout = '3s'")
+        .map_err(describe)?;
+    let create = tx
+        .prepare(&format!("CREATE INDEX ON {index}"))
+        .map_err(describe)
+        .context("index")?;
+    let start = Instant::now();
+    tx.execute(&create, &[])
+        .map_err(describe)
+        .context("building the index")?;
+    let build_ms = start.elapsed().as_secs_f64() * 1000.0;
+    // A partitioned table gets one index per partition.
+    let created = tx
+        .query(
+            "SELECT c.relname::text, i.indcheckxmin, c.relkind = 'I', pg_relation_size(c.oid)
+             FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+             WHERE c.xmin = pg_current_xact_id()::xid",
+            &[],
+        )
+        .map_err(describe)?;
+    if created.iter().any(|r| r.get(1)) {
+        bail!(
+            "the table was updated too recently for Postgres to use a new index on it\n  Try again once older transactions have finished."
+        );
+    }
+    tx.batch_execute("SET LOCAL lock_timeout = 0")
+        .map_err(describe)?;
+    if !opts.allow_writes {
+        // Postgres does not let the query switch this back.
+        tx.batch_execute("SET TRANSACTION READ ONLY")
+            .map_err(describe)?;
+    }
+
+    let names: Vec<String> = created.iter().map(|r| r.get(0)).collect();
+    let plan = explain(tx.transaction().map_err(describe)?, &sql, false)?;
+    if !plan.uses_index(&names) {
+        println!("Postgres would not use this index for this query, so it would not help.");
+        println!(
+            "  It may not match the filter as written, the filter may keep too many rows, or the table may be small."
+        );
+        return Ok(());
+    }
+    let mut with = Vec::new();
+    for i in 0..=runs {
+        // Each run gets a savepoint, so a write does not change what the next run sees.
+        let p = explain(tx.transaction().map_err(describe)?, &sql, true)
+            .context("query with the index")?;
+        if i > 0 {
+            with.push(p);
+        }
+    }
+    tx.rollback().map_err(describe)?;
+
+    let mut without = Vec::new();
+    for i in 0..=runs {
+        match run(&mut client, &sql, opts, true) {
+            // Often the reason for wanting an index in the first place.
+            Err(e) if e.is::<TimedOut>() => {
+                without.clear();
+                break;
+            }
+            p if i > 0 => without.push(p?),
+            p => drop(p?),
+        }
+    }
+    let faster = if without.is_empty() {
+        with.sort_by(|x, y| x.exec_ms.total_cmp(&y.exec_ms));
+        println!(
+            "With the index, the query takes {}. Without it, it did not finish in {} s.",
+            ms(with[with.len() / 2].exec_ms),
+            opts.timeout
+        );
+        true
+    } else {
+        compare(
+            without,
+            with,
+            "With the index, the query is",
+            ["without", "with"],
+        )
+    };
+
+    let bytes: i64 = created.iter().map(|r| r.get::<_, i64>(3)).sum();
+    println!(
+        "\nThe index took {} to build and is {:.1} MB. It was rolled back, not kept.",
+        ms(build_ms),
+        bytes as f64 / 1048576.0
+    );
+    if faster {
+        // Postgres cannot do it concurrently on a partitioned table.
+        let how = if created.iter().any(|r| r.get(2)) {
+            ""
+        } else {
+            " CONCURRENTLY"
+        };
+        println!(
+            "To keep it, run:\n  CREATE INDEX{how} ON {};",
+            printable(index)
+        );
+    }
+    Ok(())
+}
+
+/// Prints both sets of runs next to each other. Returns whether `b` is clearly faster.
+fn compare(mut a: Vec<Plan>, mut b: Vec<Plan>, subject: &str, names: [&str; 2]) -> bool {
+    let runs = a.len();
     a.sort_by(|x, y| x.exec_ms.total_cmp(&y.exec_ms));
     b.sort_by(|x, y| x.exec_ms.total_cmp(&y.exec_ms));
     let range = |v: &[Plan]| (v[0].exec_ms, v[v.len() - 1].exec_ms);
     let (ra, rb) = (range(&a), range(&b));
     let (a, b) = (&a[a.len() / 2], &b[b.len() / 2]);
 
-    println!("{}\n", verdict(a.exec_ms, b.exec_ms, ra, rb, runs));
+    println!("{}\n", verdict(subject, a.exec_ms, b.exec_ms, ra, rb, runs));
     let row = |name: &str, x: String, y: String| println!("{name:<16}{x:>20}{y:>20}");
-    row("", "old".into(), "new".into());
+    row("", names[0].into(), names[1].into());
     row("median time", ms(a.exec_ms), ms(b.exec_ms));
     row("fastest", ms(ra.0), ms(rb.0));
     row("slowest", ms(ra.1), ms(rb.1));
@@ -192,9 +335,6 @@ fn diff(old: &str, new: &str, runs: u32, opts: &Opts) -> Result<()> {
         count(b.temp_blocks()),
     );
     row("rows", count(a.rows()), count(b.rows()));
-    if a.rows() != b.rows() {
-        println!("\nWARNING: the row counts differ, so these queries are not equivalent.");
-    }
 
     println!("\nPlan changes");
     let mut added: Vec<_> = b.nodes.iter().collect();
@@ -206,25 +346,28 @@ fn diff(old: &str, new: &str, runs: u32, opts: &Opts) -> Result<()> {
         }
     }
     if removed.is_empty() && added.is_empty() {
-        println!("  None: both queries use the same kinds of steps.");
+        println!("  None: both use the same kinds of steps.");
     }
     for (sign, nodes) in [("-", removed), ("+", added)] {
         for n in nodes {
             println!("  {sign} {:>10}  {}", ms(n.self_ms), printable(&n.label));
         }
     }
-    Ok(())
+    runs >= MIN_RUNS && rb.1 < ra.0
 }
 
+/// Fewer runs than this say too little about how much the timings vary.
+const MIN_RUNS: usize = 3;
+
 /// Only claims a winner when the slowest run of one beats the fastest run of the other.
-fn verdict(a: f64, b: f64, ra: (f64, f64), rb: (f64, f64), runs: u32) -> String {
-    if runs < 3 {
+fn verdict(subject: &str, a: f64, b: f64, ra: (f64, f64), rb: (f64, f64), runs: usize) -> String {
+    if runs < MIN_RUNS {
         return "Too few runs to call a winner; use --runs 3 or more.".into();
     }
     if rb.1 < ra.0 {
-        format!("The new query is {:.1}x faster.", a / b)
+        format!("{subject} {:.1}x faster.", a / b)
     } else if ra.1 < rb.0 {
-        format!("The new query is {:.1}x slower.", b / a)
+        format!("{subject} {:.1}x slower.", b / a)
     } else {
         "No clear difference in time: the runs overlap.".into()
     }
@@ -275,10 +418,14 @@ fn connect(opts: &Opts) -> Result<Client> {
 /// Without `analyze` the query is only planned, not executed.
 fn run(client: &mut Client, sql: &str, opts: &Opts, analyze: bool) -> Result<Plan> {
     // Postgres itself enforces read-only, so there is no need to guess what a query does.
-    // The transaction rolls back when dropped.
+    explain(begin(client, opts, !opts.allow_writes)?, sql, analyze)
+}
+
+/// The transaction rolls back when dropped.
+fn begin<'a>(client: &'a mut Client, opts: &Opts, read_only: bool) -> Result<Transaction<'a>> {
     let mut tx = client
         .build_transaction()
-        .read_only(!opts.allow_writes)
+        .read_only(read_only)
         .start()
         .map_err(describe)?;
     tx.batch_execute(&format!(
@@ -286,6 +433,11 @@ fn run(client: &mut Client, sql: &str, opts: &Opts, analyze: bool) -> Result<Pla
         opts.timeout
     ))
     .map_err(describe)?;
+    Ok(tx)
+}
+
+/// Rolls back `tx`, along with anything the query did.
+fn explain(mut tx: Transaction, sql: &str, analyze: bool) -> Result<Plan> {
     // Postgres refuses to prepare more than one statement at a time. That is what stops
     // "SELECT 1; COMMIT; DROP ..." from escaping the transaction.
     let explain = tx
@@ -332,6 +484,9 @@ fn describe(e: postgres::Error) -> anyhow::Error {
         SqlState::READ_ONLY_SQL_TRANSACTION => {
             "\n  Pass --allow-writes to run it and roll it back."
         }
+        SqlState::LOCK_NOT_AVAILABLE => {
+            "\n  Something else is writing to the table. Try again when it is less busy."
+        }
         SqlState::QUERY_CANCELED => return TimedOut(db.message().into()).into(),
         _ => "",
     };
@@ -344,10 +499,10 @@ mod tests {
 
     #[test]
     fn verdict_needs_separate_ranges() {
-        assert!(verdict(10.0, 2.0, (9.0, 11.0), (1.0, 3.0), 5).contains("5.0x faster"));
-        assert!(verdict(2.0, 10.0, (1.0, 3.0), (9.0, 11.0), 5).contains("5.0x slower"));
-        assert!(verdict(10.0, 9.0, (8.0, 12.0), (7.0, 11.0), 5).contains("No clear"));
-        assert!(verdict(10.0, 2.0, (10.0, 10.0), (2.0, 2.0), 1).contains("Too few"));
+        assert!(verdict("It is", 10.0, 2.0, (9.0, 11.0), (1.0, 3.0), 5).contains("5.0x faster"));
+        assert!(verdict("It is", 2.0, 10.0, (1.0, 3.0), (9.0, 11.0), 5).contains("5.0x slower"));
+        assert!(verdict("It is", 10.0, 9.0, (8.0, 12.0), (7.0, 11.0), 5).contains("No clear"));
+        assert!(verdict("It is", 10.0, 2.0, (10.0, 10.0), (2.0, 2.0), 1).contains("Too few"));
     }
 
     #[test]

@@ -136,6 +136,117 @@ fn live() {
         "{out}"
     );
 
+    let by_id = "select * from pgwhy_test.orders where id = 42";
+    ok(
+        &["index", by_id, "pgwhy_test.orders (id);"],
+        &[
+            "With the index, the query is",
+            "x faster",
+            "using orders_id_idx",
+            "CREATE INDEX CONCURRENTLY ON pgwhy_test.orders (id);",
+        ],
+    );
+    ok(
+        &["index", by_id, "pgwhy_test.orders (total)"],
+        &["would not use this index"],
+    );
+    fails(&["index", by_id, "pgwhy_test.orders (nope)"], "nope");
+    fails(
+        &["index", by_id, "pgwhy_test.orders (id); commit"],
+        "multiple commands",
+    );
+    // Building the index needs a writable transaction, but the query must not get one.
+    let delete = "delete from pgwhy_test.orders where id = 42 returning id";
+    fails(
+        &["index", delete, "pgwhy_test.orders (id)"],
+        "--allow-writes",
+    );
+    fails(
+        &[
+            "index",
+            "select set_config('transaction_read_only', 'off', true) from pgwhy_test.orders where id = 42",
+            "pgwhy_test.orders (id)",
+        ],
+        "read-write mode",
+    );
+    // Every run has to find the row again, or the row counts would drop to 0.
+    let (_, out) = pgwhy(
+        &db,
+        &["index", "--allow-writes", delete, "pgwhy_test.orders (id)"],
+    );
+    let rows = out.lines().find(|l| l.starts_with("rows")).expect(&out);
+    assert_eq!(
+        rows.split_whitespace().collect::<Vec<_>>(),
+        ["rows", "1", "1"]
+    );
+    ok(
+        &[
+            "index",
+            "--timeout",
+            "3",
+            "--runs",
+            "1",
+            "select count(*) from pgwhy_test.orders a where user_id < 100 and total >=
+            (select avg(total) from pgwhy_test.orders b where b.id = a.id)",
+            "pgwhy_test.orders (id)",
+        ],
+        &["did not finish in 3 s", "To keep it"],
+    );
+
+    client
+        .batch_execute(
+            "CREATE TABLE pgwhy_test.parts (id int, day int) PARTITION BY LIST (day);
+             CREATE TABLE pgwhy_test.p1 PARTITION OF pgwhy_test.parts FOR VALUES IN (1);
+             CREATE TABLE pgwhy_test.p2 PARTITION OF pgwhy_test.parts FOR VALUES IN (2);
+             INSERT INTO pgwhy_test.parts SELECT g, 1 + g % 2 FROM generate_series(1, 100000) g;
+             ANALYZE pgwhy_test.parts;
+             CREATE TABLE pgwhy_test.busy WITH (fillfactor = 50, autovacuum_enabled = off) AS
+                 SELECT g AS id FROM generate_series(1, 50000) g;
+             ANALYZE pgwhy_test.busy;",
+        )
+        .unwrap();
+    ok(
+        &[
+            "index",
+            "select * from pgwhy_test.parts where id = 42",
+            "pgwhy_test.parts (id)",
+        ],
+        &["x faster", "CREATE INDEX ON pgwhy_test.parts (id);"],
+    );
+
+    // Postgres ignores a new index while an older transaction can still see a replaced row.
+    let on_busy = [
+        "index",
+        "select * from pgwhy_test.busy where id = 42",
+        "pgwhy_test.busy (id)",
+    ];
+    let mut other = Client::connect(&db, NoTls).unwrap();
+    other
+        .batch_execute(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 FROM pgwhy_test.busy LIMIT 1",
+        )
+        .unwrap();
+    client
+        .batch_execute("UPDATE pgwhy_test.busy SET id = -id WHERE id = 7")
+        .unwrap();
+    fails(&on_busy, "updated too recently");
+    other.batch_execute("ROLLBACK").unwrap();
+    ok(&on_busy, &["x faster"]);
+    other
+        .batch_execute("BEGIN; LOCK TABLE pgwhy_test.busy IN ROW EXCLUSIVE MODE")
+        .unwrap();
+    fails(&on_busy, "Something else is writing to the table");
+    drop(other);
+
+    let indexes: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'pgwhy_test'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(indexes, 1, "a trial index was kept");
+
     let left: i64 = client
         .query_one("SELECT count(*) FROM pgwhy_test.orders", &[])
         .unwrap()
