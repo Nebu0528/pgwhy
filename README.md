@@ -92,6 +92,35 @@ Plan changes
 `--runs`). It only names a winner when the timings don't overlap. It warns when the row counts
 differ, but matching counts do not prove that the results are the same.
 
+### Would an index help?
+
+```console
+$ pgwhy index "select * from orders where customer_id = 42" "orders (customer_id)"
+With the index, the query is 1002.0x faster.
+
+                             without                with
+median time                 13.03 ms             0.01 ms
+fastest                     12.90 ms             0.01 ms
+slowest                     13.19 ms             0.01 ms
+8 kB blocks                    6,370                  53
+temp blocks                        0                   0
+rows                              50                  50
+
+Plan changes
+  -    2.09 ms  Gather
+  -   10.94 ms  Parallel Seq Scan on orders
+  +    0.01 ms  Bitmap Heap Scan on orders
+  +    0.00 ms  Bitmap Index Scan using orders_customer_id_idx
+
+The index took 200.65 ms to build and is 6.8 MB. It was rolled back, not kept.
+To keep it, run:
+  CREATE INDEX CONCURRENTLY ON orders (customer_id);
+```
+
+The second part is whatever you would write after `CREATE INDEX ON`, so partial indexes,
+expressions and `USING gin` work too. `index` really builds it, times the query with and without
+it, and rolls it back. If Postgres would not use the index, it says so.
+
 ## Safety
 
 **Your query really runs.** That is how `EXPLAIN ANALYZE` measures it.
@@ -101,6 +130,9 @@ differ, but matching counts do not prove that the results are the same.
   still advance, triggers fire, and rows stay locked until the run ends.
 - Read-only does not block everything. A query can still call functions that act outside the
   transaction, such as `pg_terminate_backend`, if your database user is allowed to.
+- `pgwhy index` builds a real index before rolling it back. Until it is done, writes to that table
+  have to wait, and the index takes up disk space. Use a copy if the database is busy. Your query
+  itself still runs read-only.
 - Each run is stopped after 30 seconds. Change this with `--timeout`.
 
 Also worth knowing:

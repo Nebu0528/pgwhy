@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New `pgwhy index` command: tests whether an index would speed up a query, without keeping it.
 - Running without a database now says to set `DATABASE_URL`.
 
 ## 0.1.3 (2026-12-29)
