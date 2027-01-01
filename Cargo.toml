@@ -8,7 +8,7 @@ repository = "https://github.com/Nebu0528/pgwhy"
 license = "MIT OR Apache-2.0"
 keywords = ["postgres", "sql", "explain", "performance", "cli"]
 categories = ["command-line-utilities", "database", "development-tools::profiling"]
-exclude = ["/.cargo/", "/.github/", "/assets/"]
+exclude = ["/.cargo/", "/.github/", "/assets/", "/docs/"]
 
 [dependencies]
 anyhow = "1.0.105"

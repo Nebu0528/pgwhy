@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pgwhy: why is this Postgres query slow?</title>
+<meta name="description" content="A small command-line tool that explains why a Postgres query is slow, and times it against a rewrite or a trial index.">
+<meta property="og:title" content="pgwhy: why is this Postgres query slow?">
+<meta property="og:description" content="Explains why a Postgres query is slow, and times it against a rewrite or a trial index.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nebu0528.github.io/pgwhy/">
+<meta property="og:image" content="https://raw.githubusercontent.com/Nebu0528/pgwhy/main/assets/index.gif">
+<meta name="color-scheme" content="light">
+<style>
+:root {
+  --ink: #1a1a26; --paper: #faf9f5; --card: #fff; --text: #474552; --line: #dfddd6; --tag: #f1efea;
+  --orange: #ff7a42; --rust: #a8401c; --sand: #ffe9da; --mint: #8fe0c2; --teal: #08705d; --pale: #dcf4e9; --haze: #cfccd9;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--paper); color: var(--text); font: 1.0625rem/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 72rem; margin: 0 auto; padding: 0 1.25rem; }
+a { color: var(--rust); text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px; }
+.dark { background: var(--ink); color: var(--haze); }
+.dark h1, .dark h2, .dark h3, .dark a, .dark strong { color: var(--paper); }
+nav { border-bottom: 1px solid #ffffff2b; }
+nav .wrap { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; align-items: baseline; padding-block: 1.1rem; }
+nav strong { font: 700 1.125rem var(--mono); margin-right: auto; }
+nav a { text-decoration: none; font-weight: 600; font-size: 1rem; }
+nav a:hover { color: var(--orange); }
+h1, h2 { color: var(--ink); line-height: 1.08; letter-spacing: -.03em; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.5rem, 6vw, 4rem); font-weight: 750; }
+h2 { font-size: clamp(1.75rem, 4vw, 2.5rem); font-weight: 700; }
+h3 { color: var(--ink); font-size: 1.125rem; margin: 0; }
+p, ul { max-width: 65ch; margin: 1rem 0; }
+h3 + p, h3 + ul { margin-top: .5rem; }
+ul { padding-left: 1.2rem; }
+li { margin: .3rem 0; }
+li::marker { color: var(--orange); }
+code, pre { font-family: var(--mono); }
+code { white-space: nowrap; }
+p code, li code { font-size: .9em; background: var(--tag); color: var(--ink); padding: .1em .35em; border-radius: 4px; }
+.dark p code { background: #ffffff1c; color: var(--paper); }
+.hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 3rem 4.5rem; align-items: center; padding-block: clamp(3rem, 7vw, 5.5rem); }
+.lead { font-size: 1.1875rem; max-width: 44ch; }
+.button { display: inline-flex; align-items: center; justify-content: center; font: 600 1rem system-ui, sans-serif; text-align: center; text-decoration: none; background: var(--orange); border: 0; border-radius: 8px; padding: .65rem 1.3rem; min-height: 44px; cursor: pointer; }
+.dark .button { color: var(--ink); }
+.button:hover { background: var(--paper); }
+.race dl { margin: 0; display: grid; gap: 1.5rem; }
+.race dt { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.race dt span:last-child { font: 600 1.125rem var(--mono); white-space: nowrap; color: var(--mint); }
+.race div:first-child > dt span:last-child { color: var(--orange); }
+.race dd { margin: .45rem 0 0; height: 20px; min-width: 3px; background: var(--mint); }
+.race .was { background: var(--orange); }
+.note { font-size: .9375rem; }
+main section { padding: clamp(3rem, 7vw, 5rem) 0; }
+main section + section { border-top: 1px solid var(--line); }
+.name { display: inline-block; font: 600 .9375rem var(--mono); border-radius: 6px; padding: .3rem .65rem; margin: 0 0 1rem; background: var(--pale); color: var(--teal); }
+#why .name { background: var(--sand); color: var(--rust); }
+pre { margin: 1.5rem 0; padding: 1.2rem 1.4rem; overflow-x: auto; border-radius: 12px; font-size: .84375rem; line-height: 1.6; background: var(--ink); color: #e6e4ec; }
+pre.sql { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+.cmd { display: inline-block; font-weight: 700; margin-bottom: .6rem; }
+.cmd::before { content: "$ "; color: var(--orange); }
+.sql .cmd::before { color: var(--rust); }
+b.slow { color: var(--orange); } b.fast { color: var(--mint); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-top: 2rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.4rem 1.5rem; }
+.split { columns: 2; column-gap: 3rem; max-width: none; }
+.split li { break-inside: avoid; }
+.card > :last-child { margin-bottom: 0; }
+.install { padding-block: clamp(3rem, 7vw, 5rem); }
+.install h3 { margin-top: 2.25rem; }
+.install pre { background: #ffffff12; }
+.copy { display: flex; gap: .75rem; align-items: center; background: var(--card); color: var(--ink); border-radius: 12px; padding: .7rem .7rem .7rem 1.4rem; margin: 1.5rem 0; max-width: 40rem; }
+.copy code { flex: 1; overflow-x: auto; font-size: 1.0625rem; font-weight: 600; }
+.copy .button { min-width: 6.5rem; }
+.copy .button:hover { background: var(--ink); color: var(--paper); }
+footer { border-top: 1px solid #ffffff2b; font-size: .9375rem; }
+footer .wrap { padding-block: 1.5rem 2.5rem; }
+@media (max-width: 56rem) { .hero, .pair { grid-template-columns: minmax(0, 1fr); } .split { columns: 1; } }
+@media (max-width: 30rem) { nav .wrap { column-gap: .9rem; } nav a { font-size: .9375rem; } .copy { flex-direction: column; align-items: stretch; padding: 1rem; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="dark">
+<nav aria-label="Main"><div class="wrap">
+  <strong>pgwhy</strong>
+  <a href="#why">why</a>
+  <a href="#diff">diff</a>
+  <a href="#index">index</a>
+  <a href="#install">Install</a>
+  <a href="https://github.com/Nebu0528/pgwhy">GitHub</a>
+</div></nav>
+<header class="wrap hero">
+  <div>
+  <h1>Why is this Postgres query slow?</h1>
+  <p class="lead">pgwhy is a small command-line tool that runs <code>EXPLAIN ANALYZE</code> for you and tells you what it found. Then it helps you check whether a rewrite or an index really fixes it.</p>
+  <a class="button" href="#install">Install it</a>
+  </div>
+  <div class="race">
+    <dl>
+      <div><dt><span>A slow query</span><span>1.27 s</span></dt><dd class="was" style="width:100%"></dd></div>
+      <div><dt><span>Rewritten, using <code>pgwhy diff</code></span><span>129.81 ms</span></dt><dd style="width:10.2%"></dd></div>
+      <div><dt><span>With an index, using <code>pgwhy index</code></span><span>0.57 ms</span></dt><dd style="width:.05%"></dd></div>
+    </dl>
+    <p class="note">Bars are to scale. This is a test database with 2 million made-up orders, and every example below uses the same query.</p>
+  </div>
+</header>
+</div>
+<main>
+<div class="wrap">
+
+<section id="why">
+  <p class="name">pgwhy why</p>
+  <h2>Find out where the time goes</h2>
+  <p>This query adds up what 20 customers have spent. It returns 20 rows, but takes over a second.</p>
+  <pre class="sql" tabindex="0" aria-label="The slow query"><span class="cmd">cat slow.sql</span>
+select c.email,
+       (select sum(total) from orders o
+        where o.customer_id = c.id) as spent
+from customers c
+where c.id &lt;= 20;</pre>
+  <pre class="term" tabindex="0" aria-label="Output of pgwhy why"><span class="cmd">pgwhy why slow.sql</span>
+20 rows in 1.37 s (planning 0.24 ms)
+43,523 blocks from Postgres's cache, 211,260 from outside it (8 kB each)
+
+Where the time goes
+<b class="slow">  100%      1.37 s  Seq Scan on orders</b>
+    0%     0.48 ms  Aggregate
+    0%     0.09 ms  Index Scan using customers_pkey on customers
+
+Findings
+  [100% of time] Seq Scan on orders <b class="slow">read about 40,000,000 rows and kept 2,020</b>.
+    Filter: (customer_id = c.id)
+    An index may help, if it matches the filter as written: an index on x is not used for lower(x).</pre>
+  <p>Nearly all the time goes on one step. Postgres reads the whole <code>orders</code> table again for each customer, so it goes through 40 million rows to keep about 2,000.</p>
+  <div class="pair">
+  <div class="card">
+  <h3>What it looks for</h3>
+  <ul>
+    <li>Scans and joins that read many rows and throw most of them away</li>
+    <li>Row estimates that are far off</li>
+    <li>Sorts and hashes that don't fit in memory and spill to disk</li>
+    <li>Steps that are repeated thousands of times</li>
+    <li>Large <code>OFFSET</code>s, slow triggers, missing parallel workers and a few more</li>
+  </ul>
+  </div>
+  <div class="card">
+  <h3>If the query never finishes</h3>
+  <p>After 30 seconds pgwhy stops it, and shows what is probably slow from Postgres's own estimates. You can change the limit with <code>--timeout</code>.</p>
+  </div>
+  </div>
+</section>
+
+<section id="diff">
+  <p class="name">pgwhy diff</p>
+  <h2>Check that a rewrite is really faster</h2>
+  <p>Here the same query is written as a join, so Postgres only has to read <code>orders</code> once.</p>
+  <pre class="sql" tabindex="0" aria-label="The rewritten query"><span class="cmd">cat fast.sql</span>
+select c.email, sum(o.total) as spent
+from customers c
+left join orders o on o.customer_id = c.id
+where c.id &lt;= 20
+group by c.id, c.email;</pre>
+  <pre class="term" tabindex="0" aria-label="Output of pgwhy diff"><span class="cmd">pgwhy diff slow.sql fast.sql</span>
+<b class="fast">The new query is 9.8x faster.</b>
+
+                                 old                 new
+median time                   1.27 s           129.81 ms
+fastest                       1.27 s           129.34 ms
+slowest                       1.31 s           135.79 ms
+8 kB blocks                  254,783              12,742
+temp blocks                        0                   0
+rows                              20                  20
+
+Plan changes
+  -    0.30 ms  Aggregate
+  +    0.13 ms  GroupAggregate
+  +    0.27 ms  Sort
+  +   70.01 ms  Hash Join (Right)
+  +    0.00 ms  Hash</pre>
+  <div class="card">
+  <h3>How it keeps the comparison fair</h3>
+  <ul class="split">
+    <li>Each query runs once to warm up, so the first one isn't slower just because nothing was cached.</li>
+    <li>Then it takes turns, with 5 timed runs of each. Change this with <code>--runs</code>.</li>
+    <li>It only names a winner when the timings don't overlap.</li>
+    <li>It warns you if the two queries return a different number of rows. Matching counts don't prove the results are the same, so still check those yourself.</li>
+  </ul>
+  </div>
+</section>
+
+<section id="index">
+  <p class="name">pgwhy index</p>
+  <h2>Try an index without keeping it</h2>
+  <p>Give it the slow query and the index you have in mind. It builds the index, times the query with and without it, then rolls it back.</p>
+  <pre class="term" tabindex="0" aria-label="Output of pgwhy index"><span class="cmd">pgwhy index slow.sql "orders (customer_id)"</span>
+<b class="fast">With the index, the query is 2190.0x faster.</b>
+
+                             without                with
+median time                   1.25 s             0.57 ms
+fastest                       1.25 s             0.55 ms
+slowest                       1.26 s             0.83 ms
+8 kB blocks                  254,783               2,083
+temp blocks                        0                   0
+rows                              20                  20
+
+Plan changes
+  -     1.25 s  Seq Scan on orders
+  +    0.42 ms  Bitmap Heap Scan on orders
+  +    0.04 ms  Bitmap Index Scan using orders_customer_id_idx
+
+The index took 521.34 ms to build and is 13.6 MB. <b class="fast">It was rolled back, not kept.</b>
+To keep it, run:
+  CREATE INDEX CONCURRENTLY ON orders (customer_id);</pre>
+  <p>If you like the result, the last line is the command to create the index for real.</p>
+  <div class="pair">
+  <div class="card">
+  <h3>What you can try</h3>
+  <p>The second part is whatever you would write after <code>CREATE INDEX ON</code>, so partial indexes, expressions and <code>USING gin</code> work too. If Postgres wouldn't use the index, it tells you.</p>
+  </div>
+  <div class="card">
+  <h3>Use a copy if the database is busy</h3>
+  <p>The index is really built, so writes to that table have to wait until pgwhy is done, and it takes up disk space until then.</p>
+  </div>
+  </div>
+</section>
+
+</div>
+<div class="dark">
+<section id="install" class="wrap install">
+  <h2>Install it</h2>
+  <p>You need <a href="https://rustup.rs">Rust</a> 1.88 or newer.</p>
+  <div class="copy"><code id="cmd">cargo install pgwhy --locked</code><button class="button" type="button" id="copy">Copy</button></div>
+  <p class="note">On Linux you also need <code>pkg-config</code> and the OpenSSL headers (<code>libssl-dev</code> on Debian and Ubuntu).</p>
+  <h3>Then point it at a database</h3>
+  <pre tabindex="0" aria-label="First run">export DATABASE_URL=postgres://user@localhost/mydb
+pgwhy why "select * from orders where status = 'refunded'"</pre>
+  <h3>Your query really runs</h3>
+  <p>That's how <code>EXPLAIN ANALYZE</code> measures it. By default it runs in a read-only transaction that is rolled back, so Postgres refuses any write. The <a href="https://github.com/Nebu0528/pgwhy#safety">safety notes</a> cover the exceptions.</p>
+</section>
+</div>
+</main>
+<footer class="dark"><div class="wrap">Tested on Postgres 14 to 19. Free and open source under MIT or Apache-2.0. Found something wrong? <a href="https://github.com/Nebu0528/pgwhy/issues">Open an issue</a>.</div></footer>
+<script>
+const button = document.getElementById("copy"), command = document.getElementById("cmd");
+button.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    button.textContent = "Copied";
+  } catch {
+    getSelection().selectAllChildren(command);
+    button.textContent = "Selected";
+  }
+  setTimeout(() => button.textContent = "Copy", 2000);
+});
+</script>
+</body>
+</html>
