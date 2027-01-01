@@ -674,6 +674,23 @@ mod tests {
     }
 
     #[test]
+    fn reports_slow_triggers_and_jit() {
+        let findings = |trigger_ms: u32, jit_ms: u32| {
+            load(&format!(
+                r#"[{{"Execution Time":100,"Plan":{{"Node Type":"Result"}},
+                "Triggers":[{{"Trigger Name":"RI_trigger","Constraint Name":"items_order_fkey","Time":{trigger_ms},"Calls":5000}}],
+                "JIT":{{"Timing":{{"Total":{jit_ms}}}}}}}]"#
+            ))
+            .findings()
+        };
+        let f = findings(60, 30);
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f[0].contains("Trigger items_order_fkey took 60.00 ms over 5,000 calls"));
+        assert!(f[1].contains("JIT compilation took 30.00 ms"));
+        assert!(findings(9, 24).is_empty());
+    }
+
+    #[test]
     fn formats_counts() {
         assert_eq!(
             [0.0, 999.0, 1000.0, 1234567.0].map(count),
