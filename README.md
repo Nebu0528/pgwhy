@@ -9,7 +9,7 @@ Explains why a Postgres query is slow, and whether a rewrite is really faster.
 
 `pgwhy` runs `EXPLAIN ANALYZE` for you and reads the result, so you don't have to.
 
-<img alt="Terminal demo: pgwhy why finds that a slow query reads 40 million rows, then pgwhy diff shows that a rewrite is 9.7x faster" src="https://raw.githubusercontent.com/Nebu0528/pgwhy/main/assets/demo.gif" width="800">
+<img alt="Terminal demo: pgwhy why finds that a slow query reads 40 million rows" src="https://raw.githubusercontent.com/Nebu0528/pgwhy/main/assets/demo.gif" width="800">
 
 ## Usage
 
@@ -69,6 +69,8 @@ error: canceling statement due to statement timeout
 
 ### Is my rewrite faster?
 
+<img alt="Terminal demo: pgwhy diff shows that a rewrite of the slow query is 9.8x faster" src="https://raw.githubusercontent.com/Nebu0528/pgwhy/main/assets/diff.gif" width="800">
+
 ```console
 $ pgwhy diff "select * from orders where user_id+0=42" "select * from orders where user_id=42"
 The new query is 405.2x faster.
@@ -93,6 +95,8 @@ Plan changes
 differ, but matching counts do not prove that the results are the same.
 
 ### Would an index help?
+
+<img alt="Terminal demo: pgwhy index shows that an index makes the slow query 2190x faster, then rolls the index back" src="https://raw.githubusercontent.com/Nebu0528/pgwhy/main/assets/index.gif" width="800">
 
 ```console
 $ pgwhy index "select * from orders where customer_id = 42" "orders (customer_id)"
