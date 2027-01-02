@@ -248,45 +248,8 @@ fn try_index(query: &str, index: &str, runs: u32, opts: &Opts) -> Result<()> {
         );
         return Ok(());
     }
-    let mut with = Vec::new();
-    for i in 0..=runs {
-        // Each run gets a savepoint, so a write does not change what the next run sees.
-        let p = explain(tx.transaction().map_err(describe)?, &sql, true)
-            .context("query with the index")?;
-        if i > 0 {
-            with.push(p);
-        }
-    }
-    tx.rollback().map_err(describe)?;
-
-    let mut without = Vec::new();
-    for i in 0..=runs {
-        match run(&mut client, &sql, opts, true) {
-            // Often the reason for wanting an index in the first place.
-            Err(e) if e.is::<TimedOut>() => {
-                without.clear();
-                break;
-            }
-            p if i > 0 => without.push(p?),
-            p => drop(p?),
-        }
-    }
-    let faster = if without.is_empty() {
-        with.sort_by(|x, y| x.exec_ms.total_cmp(&y.exec_ms));
-        println!(
-            "With the index, the query takes {}. Without it, it did not finish in {} s.",
-            ms(with[with.len() / 2].exec_ms),
-            opts.timeout
-        );
-        true
-    } else {
-        compare(
-            without,
-            with,
-            "With the index, the query is",
-            ["without", "with"],
-        )
-    };
+    let with = time_trial(tx, &sql, runs).context("query with the index")?;
+    let faster = compare_trial(&mut client, &sql, with, "the index", runs, opts)?;
 
     let bytes: i64 = created.iter().map(|r| r.get::<_, i64>(3)).sum();
     println!(
@@ -307,6 +270,51 @@ fn try_index(query: &str, index: &str, runs: u32, opts: &Opts) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Times the query with the change made in `tx`, then rolls the change back.
+fn time_trial(mut tx: Transaction, sql: &str, runs: u32) -> Result<Vec<Plan>> {
+    let mut with = Vec::new();
+    for i in 0..=runs {
+        // Each run gets a savepoint, so a write does not change what the next run sees.
+        let p = explain(tx.transaction().map_err(describe)?, sql, true)?;
+        if i > 0 {
+            with.push(p);
+        }
+    }
+    tx.rollback().map_err(describe)?;
+    Ok(with)
+}
+
+/// Times the query without the change and prints the comparison with the runs from `time_trial`.
+/// Returns whether the change, called `name` in the output, makes the query clearly faster.
+fn compare_trial(
+    client: &mut Client,
+    sql: &str,
+    mut with: Vec<Plan>,
+    name: &str,
+    runs: u32,
+    opts: &Opts,
+) -> Result<bool> {
+    let mut without = Vec::new();
+    for i in 0..=runs {
+        match run(client, sql, opts, true) {
+            // Often the reason for wanting the change in the first place.
+            Err(e) if e.is::<TimedOut>() => {
+                with.sort_by(|x, y| x.exec_ms.total_cmp(&y.exec_ms));
+                println!(
+                    "With {name}, the query takes {}. Without it, it did not finish in {} s.",
+                    ms(with[with.len() / 2].exec_ms),
+                    opts.timeout
+                );
+                return Ok(true);
+            }
+            p if i > 0 => without.push(p?),
+            p => drop(p?),
+        }
+    }
+    let subject = format!("With {name}, the query is");
+    Ok(compare(without, with, &subject, ["without", "with"]))
 }
 
 /// Prints both sets of runs next to each other. Returns whether `b` is clearly faster.
