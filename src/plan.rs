@@ -691,6 +691,14 @@ mod tests {
     }
 
     #[test]
+    fn formats_times() {
+        assert_eq!(
+            [0.0, 0.5, 999.0, 1000.0, 90_000.0].map(ms),
+            ["0.00 ms", "0.50 ms", "999.00 ms", "1.00 s", "90.00 s"]
+        );
+    }
+
+    #[test]
     fn formats_counts() {
         assert_eq!(
             [0.0, 999.0, 1000.0, 1234567.0].map(count),
